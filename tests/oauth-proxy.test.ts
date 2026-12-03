@@ -1,7 +1,8 @@
 // Pathfinder-owned: tests for the fork's oauth-proxy.cjs (not in upstream).
 // Covers the buffered-reply path added for Trello aEbCa7PC: ordinary POST /mcp
-// event-stream replies are sent in one piece with a Content-Length, while
-// subscriptions/listen, slow, oversized and non-stream replies pass through.
+// JSON and event-stream replies with no length are sent in one piece with a
+// Content-Length, while subscriptions/listen, slow, oversized, already-sized
+// and other replies pass through.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -20,6 +21,7 @@ const { proxy, isListenRequest } = createRequire(import.meta.url)('../oauth-prox
 };
 
 const RESULT_EVENT = 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{}}\n\n';
+const JSON_RESULT = '{"jsonrpc":"2.0","id":1,"result":{}}';
 
 // Fake MCP backend. The path picks the reply shape.
 function startBackend(): Promise<http.Server> {
@@ -44,11 +46,23 @@ function startBackend(): Promise<http.Server> {
 					res.write('data: ' + 'x'.repeat(2048) + '\n\n');
 					setTimeout(() => res.end(RESULT_EVENT), 20);
 					return;
-				default: {
-					const body = JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} });
+				case '/mcp/json': // like the SDK's Node adapter: no length, body then end on a later tick
 					res.writeHead(200, { 'content-type': 'application/json' });
-					res.end(body);
-				}
+					res.write(JSON_RESULT);
+					setTimeout(() => res.end(), 20);
+					return;
+				case '/mcp/json-sized': // already carries a length: passed through untouched
+					res.writeHead(200, {
+						'content-type': 'application/json',
+						'content-length': String(Buffer.byteLength(JSON_RESULT)),
+						'x-backend': 'sized',
+					});
+					res.end(JSON_RESULT);
+					return;
+				default: // any other content type: passed through untouched
+					res.writeHead(200, { 'content-type': 'text/plain' });
+					res.write('plain');
+					setTimeout(() => res.end(), 20);
 			}
 		});
 	});
@@ -161,10 +175,26 @@ describe('oauth-proxy buffered replies', () => {
 		expect(r.body.length).toBeGreaterThan(2048);
 	});
 
-	it('passes a non-stream reply through unchanged', async () => {
-		const r = await post('/mcp/json', 'tools/list');
+	it('sends a JSON reply without a length (2026-07-28 protocol) in one piece with a Content-Length', async () => {
+		const r = await post('/mcp/json', 'tools/call');
 		expect(r.headers['content-type']).toBe('application/json');
-		expect(JSON.parse(r.body)).toEqual({ jsonrpc: '2.0', id: 1, result: {} });
+		expect(r.headers['transfer-encoding']).toBeUndefined();
+		expect(r.headers['content-length']).toBe(String(Buffer.byteLength(JSON_RESULT)));
+		expect(r.body).toBe(JSON_RESULT);
+	});
+
+	it('passes a reply that already has a length through untouched', async () => {
+		const r = await post('/mcp/json-sized', 'tools/list');
+		expect(r.headers['x-backend']).toBe('sized');
+		expect(r.headers['content-length']).toBe(String(Buffer.byteLength(JSON_RESULT)));
+		expect(r.body).toBe(JSON_RESULT);
+	});
+
+	it('passes any other content type through as a stream', async () => {
+		const r = await post('/mcp/other', 'tools/list');
+		expect(r.headers['content-type']).toBe('text/plain');
+		expect(r.headers['content-length']).toBeUndefined();
+		expect(r.body).toBe('plain');
 	});
 });
 

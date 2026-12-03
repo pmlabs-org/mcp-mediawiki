@@ -52,8 +52,11 @@ function sendJson(res, status, obj) {
 }
 
 // Buffered replies (Trello aEbCa7PC). The backend answers each ordinary POST
-// /mcp as a short text/event-stream that ends right after the JSON-RPC result.
-// Piped through chunk by chunk, the result and the end of the stream reach
+// /mcp with a reply that has no Content-Length: a single application/json body
+// (2026-07-28 protocol, which Claude's connector uses: the SDK's Response.json
+// sets no length and its Node adapter ends the response on a later tick) or a
+// short text/event-stream that ends right after the JSON-RPC result (2025-era
+// protocol). Piped through chunk by chunk, the result and the end of the reply reach
 // Caddy separately; the client reads the result and hangs up first, so Caddy
 // logged "aborting with incomplete response ... reading: context canceled"
 // for every MediaWiki request, successful ones included. Such a reply is
@@ -78,7 +81,7 @@ function isListenRequest(bodyBuf) {
 function shouldBuffer(req, bodyBuf, proxyRes) {
   if (req.method !== "POST") return false;
   const ct = String(proxyRes.headers["content-type"] || "").toLowerCase();
-  if (!ct.startsWith("text/event-stream")) return false;
+  if (!ct.startsWith("text/event-stream") && !ct.startsWith("application/json")) return false;
   if (proxyRes.headers["content-length"] !== undefined) return false;
   return !isListenRequest(bodyBuf);
 }
