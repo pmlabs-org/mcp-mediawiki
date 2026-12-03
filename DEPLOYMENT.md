@@ -21,6 +21,14 @@ This MCP server is deployed to the Pathfinder DO droplet as a Docker container.
 ssh mcp-server "cd /opt/pmin-mcpinfrastructure && docker compose pull mediawiki && docker compose up -d --force-recreate mediawiki"
 ```
 
+## OAuth proxy (`oauth-proxy.cjs`)
+
+Pathfinder-owned, not in upstream. `start.sh` runs the MCP server on port 8081 and this proxy on 8080 in front of it; the proxy checks the bearer token and forwards `/mcp`.
+
+- **Buffered replies.** An ordinary `POST /mcp` reply that comes back as `text/event-stream` is collected and sent in one piece with a `Content-Length`. Piped chunk by chunk, Caddy logged `aborting with incomplete response ... reading: context canceled` for every request, because the client read the result and hung up before the end of the stream arrived (Trello aEbCa7PC). `subscriptions/listen` streams are never collected. A reply still open after 5 s, or larger than 8 MiB, is sent as received and streams from there, which is the old behaviour.
+- **If upstream starts sending progress messages part-way through a tool call,** those messages are held until the reply ends or the 5 s window passes. Revisit the window if that happens.
+- **Tests:** `tests/oauth-proxy.test.ts` (Pathfinder-owned). CI does not run the test suite; the lefthook pre-push hook does.
+
 ## Rollback
 
 ```bash

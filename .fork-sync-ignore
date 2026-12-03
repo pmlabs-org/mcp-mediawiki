@@ -5,6 +5,6 @@
 # Reset 2026-11-24: this fork was merged with upstream/master (a real merge commit), so every
 # upstream commit up to that point is now an ancestor and no longer needs listing. The previous
 # list (60 entries: auto-blocked scanner false positives, hand-resolved cherry-picks, docs bumps)
-# is in git history. Pathfinder-owned files kept on top of upstream: oauth-proxy.cjs, start.sh,
+# is in git history. Pathfinder-owned files kept on top of upstream: oauth-proxy.cjs (+ tests/oauth-proxy.test.ts), start.sh,
 # Dockerfile (COPY + CMD + pinned LTS base), .dockerignore, .github/workflows/{ci,publish-image,release}.yml,
 # DEPLOYMENT.md, scripts/test-session-persistence.js, smithery.yaml.

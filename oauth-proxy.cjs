@@ -51,27 +51,116 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 
-// Transparent byte-pipe to the internal MCP server. No session state held
+// Buffered replies (Trello aEbCa7PC). The backend answers each ordinary POST
+// /mcp as a short text/event-stream that ends right after the JSON-RPC result.
+// Piped through chunk by chunk, the result and the end of the stream reach
+// Caddy separately; the client reads the result and hangs up first, so Caddy
+// logged "aborting with incomplete response ... reading: context canceled"
+// for every MediaWiki request, successful ones included. Such a reply is
+// collected here and sent in one piece with a Content-Length instead.
+// Long-lived streams (subscriptions/listen) are never collected. If a reply
+// is still open after BUFFER_MAX_MS, or grows past BUFFER_MAX_BYTES, what has
+// arrived is sent and the rest streams as before, so the worst case is the
+// old behaviour, not a held or broken connection.
+const BUFFER_MAX_MS = 5000;
+const BUFFER_MAX_BYTES = 8 * 1024 * 1024;
+
+// True when the request body is (or contains) a JSON-RPC subscriptions/listen
+// call, whose reply stream stays open by design.
+function isListenRequest(bodyBuf) {
+  if (!bodyBuf || bodyBuf.length === 0) return false;
+  let msg;
+  try { msg = JSON.parse(bodyBuf.toString("utf8")); } catch { return false; }
+  const msgs = Array.isArray(msg) ? msg : [msg];
+  return msgs.some((m) => m && typeof m === "object" && m.method === "subscriptions/listen");
+}
+
+function shouldBuffer(req, bodyBuf, proxyRes) {
+  if (req.method !== "POST") return false;
+  const ct = String(proxyRes.headers["content-type"] || "").toLowerCase();
+  if (!ct.startsWith("text/event-stream")) return false;
+  if (proxyRes.headers["content-length"] !== undefined) return false;
+  return !isListenRequest(bodyBuf);
+}
+
+function sendBuffered(req, res, bodyBuf, proxyRes, opts) {
+  const maxMs = opts.bufferMaxMs ?? BUFFER_MAX_MS;
+  const maxBytes = opts.bufferMaxBytes ?? BUFFER_MAX_BYTES;
+  const chunks = [];
+  let size = 0;
+  let done = false;
+
+  // Give up on buffering: send the headers and what has arrived, then pipe.
+  const fallBackToStreaming = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    proxyRes.removeListener("data", onData);
+    proxyRes.removeListener("end", onEnd);
+    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+    for (const c of chunks) res.write(c);
+    proxyRes.pipe(res);
+  };
+  const onData = (c) => {
+    chunks.push(c);
+    size += c.length;
+    if (size > maxBytes) fallBackToStreaming();
+  };
+  const onEnd = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    const body = Buffer.concat(chunks, size);
+    const headers = { ...proxyRes.headers };
+    delete headers["transfer-encoding"];
+    headers["content-length"] = body.length;
+    res.writeHead(proxyRes.statusCode, headers);
+    res.end(body);
+  };
+  const timer = setTimeout(fallBackToStreaming, maxMs);
+  proxyRes.on("data", onData);
+  proxyRes.on("end", onEnd);
+  proxyRes.on("error", (e) => {
+    clearTimeout(timer);
+    console.error("[PROXY] Backend reply error:", e.message);
+    res.destroy();
+  });
+  // Client gone before the reply finished: stop the backend's work too.
+  res.on("close", () => {
+    clearTimeout(timer);
+    if (res.writableFinished) return;
+    done = true;
+    proxyRes.destroy();
+  });
+}
+
+// Byte-pipe to the internal MCP server. No session state held
 // in this layer. If the backend returns 404 for an unknown session id we
 // propagate it as-is so the client can reinitialize cleanly per MCP spec.
 // Do NOT silently remap stale ids to new sessions — see
 // PM-Labs/mcp-playwright@1d75780 for root cause analysis.
-function proxy(req, res, bodyBuf) {
+function proxy(req, res, bodyBuf, opts = {}) {
+  const backendPort = opts.backendPort ?? BACKEND_PORT;
   // Strip the public-facing Authorization (Bearer is consumed by this proxy,
   // not the upstream MCP) and force the host header to localhost so upstream
   // host checks accept the proxied request.
-  const headers = { ...req.headers, host: "localhost:" + BACKEND_PORT };
+  const headers = { ...req.headers, host: "localhost:" + backendPort };
   delete headers["authorization"];
   delete headers["content-length"];
   if (bodyBuf) headers["content-length"] = bodyBuf.length;
   const proxyReq = http.request(
-    { hostname: "127.0.0.1", port: BACKEND_PORT, path: req.url, method: req.method, headers },
+    { hostname: "127.0.0.1", port: backendPort, path: req.url, method: req.method, headers },
     (proxyRes) => {
+      if (shouldBuffer(req, bodyBuf, proxyRes)) return sendBuffered(req, res, bodyBuf, proxyRes, opts);
       res.writeHead(proxyRes.statusCode, proxyRes.headers);
       proxyRes.pipe(res);
     }
   );
-  proxyReq.on("error", (e) => { console.error("[PROXY] Backend error:", e.message); sendJson(res, 502, { error: "backend_unavailable" }); });
+  proxyReq.on("error", (e) => {
+    console.error("[PROXY] Backend error:", e.message);
+    if (res.headersSent) res.destroy();
+    else sendJson(res, 502, { error: "backend_unavailable" });
+  });
   if (bodyBuf) proxyReq.write(bodyBuf);
   proxyReq.end();
 }
@@ -174,6 +263,12 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: "not_found" });
 });
 
-server.listen(PORT, "0.0.0.0", () => {
-  console.log("MediaWiki OAuth proxy listening on :" + PORT + ", backend on :" + BACKEND_PORT);
-});
+// Listen only when run directly (start.sh: `node oauth-proxy.cjs`), so tests
+// can require the proxy logic without opening a port.
+if (require.main === module) {
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log("MediaWiki OAuth proxy listening on :" + PORT + ", backend on :" + BACKEND_PORT);
+  });
+}
+
+module.exports = { proxy, shouldBuffer, isListenRequest };
