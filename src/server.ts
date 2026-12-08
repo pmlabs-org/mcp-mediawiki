@@ -58,12 +58,20 @@ export const createServer = async (
 			description: serverInfo.description,
 		},
 		{
+			// PM-Labs fork: listChanged is advertised as false, not left out:
+			// McpServer fills a missing bit back in as true. Clients open a
+			// subscriptions/listen stream only when it is true, and Claude's
+			// hosted connector opens one per session and drops it a few
+			// milliseconds later, so no change event ever reached it and Caddy
+			// logged each drop as an aborted reply (Trello aEbCa7PC). Clients
+			// pick up tool and resource changes by re-listing, bounded by
+			// CACHE_HINT's TTL below.
 			capabilities: {
 				resources: {
-					listChanged: true,
+					listChanged: false,
 				},
 				tools: {
-					listChanged: true,
+					listChanged: false,
 				},
 			},
 			instructions: SERVER_INSTRUCTIONS,

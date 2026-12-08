@@ -8,3 +8,6 @@
 # is in git history. Pathfinder-owned files kept on top of upstream: oauth-proxy.cjs, start.sh,
 # Dockerfile (COPY + CMD + pinned LTS base), .dockerignore, .github/workflows/{ci,publish-image,release}.yml,
 # DEPLOYMENT.md, scripts/test-session-persistence.js, smithery.yaml.
+# Pathfinder edits inside upstream files (keep them when resolving a sync conflict):
+# src/server.ts advertises tools/resources listChanged: false, and the matching
+# listen-stream test in tests/transport/modernEra.test.ts is rewritten (Trello aEbCa7PC).

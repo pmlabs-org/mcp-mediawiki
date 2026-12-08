@@ -170,7 +170,11 @@ describe('2026-07-28 era over Streamable HTTP (in-memory)', () => {
 		expect(seen).toContain('resources_list_changed');
 	});
 
-	it('serves a real subscriptions/listen stream: gauge invariant, delivery, graceful close', async () => {
+	// PM-Labs fork: the server advertises listChanged as false (see
+	// src/server.ts), so a client that asks for change events opens no
+	// subscriptions/listen stream. This replaces upstream's test that the
+	// stream opens, delivers and closes gracefully (Trello aEbCa7PC).
+	it('opens no subscriptions/listen stream while listChanged is advertised as false', async () => {
 		const wikis: Record<string, typeof wikiConfig> = {
 			'test-wiki': wikiConfig,
 			'fr.wikipedia.org': wikiConfig,
@@ -209,29 +213,21 @@ describe('2026-07-28 era over Streamable HTTP (in-memory)', () => {
 
 		expect(bus.listenerCount).toBe(0);
 		await client.connect(clientTransport(handler));
-		// The listChanged option auto-opens the subscriptions/listen stream on a
-		// modern connection; each open stream registers exactly one bus
-		// listener, which is the invariant the mcp_subscription_streams gauge
-		// reads.
-		const subscription = client.autoOpenedSubscription;
-		expect(subscription).toBeDefined();
-		expect(bus.listenerCount).toBe(1);
+		const caps = client.getServerCapabilities();
+		expect(caps?.tools?.listChanged).toBe(false);
+		expect(caps?.resources?.listChanged).toBe(false);
+		// With nothing advertised to listen for, the client opens no stream and
+		// the bus (which the mcp_subscription_streams gauge reads) stays empty.
+		expect(client.autoOpenedSubscription).toBeUndefined();
+		expect(bus.listenerCount).toBe(0);
 
+		// Tool calls that change the lists still work; clients see the change
+		// on their next list request instead of through a pushed event.
 		const result = await client.callTool({
 			name: 'remove-wiki',
 			arguments: { uri: 'mcp://wikis/fr.wikipedia.org' },
 		});
 		expect(result.isError ?? false).toBe(false);
-		// The change event must arrive over the held-open stream, not just the bus.
-		await vi.waitFor(() => {
-			expect(changed.length).toBeGreaterThan(0);
-		});
-		expect(changed[0].error).toBeFalsy();
-
-		// A deliberate server close ends the stream with the spec's graceful
-		// empty result, and the gauge returns to zero.
-		await handler.close();
-		await expect(subscription!.closed).resolves.toBe('graceful');
-		expect(bus.listenerCount).toBe(0);
+		expect(changed).toEqual([]);
 	});
 });
